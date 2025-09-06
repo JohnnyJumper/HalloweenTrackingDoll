@@ -8,6 +8,7 @@ export interface DollListenEvents {
 export interface DollEmitEvents {
   control: (data: { pan: number; tilt: number }) => void;
   ack: (ok: boolean) => void;
+  server_ready: (data: { ok: boolean }) => void;
 }
 /* eslint-disable-next-line */
 export interface DollServerEvents extends DefaultEventsMap {}

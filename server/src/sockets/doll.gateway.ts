@@ -7,7 +7,7 @@ import {
   MessageBody,
   ConnectedSocket,
 } from '@nestjs/websockets';
-import { Namespace } from 'socket.io';
+import { Namespace, Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -17,9 +17,10 @@ import { PID } from './pid';
 import { Control, InferenceResult } from 'src/inference/types';
 
 @WebSocketGateway({
-  namespace: '/doll',
-  transports: ['websocket'],
+  // namespace: '/doll',
+  transports: ['polling', 'websocket'],
   cors: { origin: '*' },
+  // allowEIO3: true,
   maxHttpBufferSize: 5 * 1024 * 1024,
 })
 export class DollGateway implements OnGatewayConnection, OnGatewayDisconnect {
@@ -50,14 +51,36 @@ export class DollGateway implements OnGatewayConnection, OnGatewayDisconnect {
   });
 
   @WebSocketServer()
-  private readonly io: Namespace;
+  private readonly io: Server;
 
   constructor(
     private readonly configService: ConfigService,
     private readonly workerPool: WorkerPoolService,
   ) {}
 
+  afterInit() {
+    // engine-level error during handshake
+    this.io.engine.on('connection_error', (err: any) => {
+      this.logger.warn('engine connection_error', {
+        code: err.code,
+        message: err.message,
+        context: err.context,
+      });
+    });
+    // see transport / close reason
+    this.io.on('connection', (sock) => {
+      this.logger.log('conn', { id: sock.id, via: sock.conn.transport.name });
+      sock.conn.on('close', (reason) =>
+        this.logger.warn('close', { id: sock.id, reason }),
+      );
+    });
+  }
+
   handleConnection(client: DollSocket) {
+    this.logger.log(`in: ${client.id} t=${client.conn.transport.name}`, {
+      query: client.handshake.query,
+    });
+    client.conn.on('close', (reason) => console.warn(`close ${reason}`));
     const { deviceId, token } = client.handshake.query;
 
     if (
@@ -75,18 +98,13 @@ export class DollGateway implements OnGatewayConnection, OnGatewayDisconnect {
       return;
     }
 
-    if (!this.verifyJWT(token)) {
-      this.logger.error('Failed to provide jwt token', { token, deviceId });
-      client.disconnect(true);
-      return;
-    }
-
     if (this.devices.get(deviceId)) return;
     this.logger.log('Connecting new device', { deviceId });
     client.data.deviceId = deviceId;
     void client.join(deviceId);
     this.devices.set(deviceId, client);
-    this.io.server.of('/viewer').to('all').emit('device_up', { deviceId });
+    this.io.of('/viewer').to('all').emit('device_up', { deviceId });
+    client.emit('server_ready', { ok: true });
   }
 
   handleDisconnect(client: DollSocket) {
@@ -94,10 +112,7 @@ export class DollGateway implements OnGatewayConnection, OnGatewayDisconnect {
     if (!id) return;
     this.logger.log('Disconnecting device', { deviceId: id });
     this.devices.delete(id);
-    this.io.server
-      .of('/viewer')
-      .to('all')
-      .emit('device_down', { deviceId: id });
+    this.io.of('/viewer').to('all').emit('device_down', { deviceId: id });
   }
 
   private getControls(inference: InferenceResult | null) {
@@ -120,12 +135,13 @@ export class DollGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @ConnectedSocket() client: DollSocket,
   ) {
     const id = client.data.deviceId;
+    this.logger.debug(`Recieved frame from ${id}`);
 
     const inference = await this.workerPool.enqueue(buf);
     const control = this.getControls(inference);
     client.emit('control', control);
-    this.io.server.of('/viewer').to('all').emit('control', id, control);
-    this.io.server.of('/viewer').to('all').emit('box', id, inference?.bbox);
+    this.io.of('/viewer').to('all').emit('control', id, control);
+    this.io.of('/viewer').to('all').emit('box', id, inference?.bbox);
 
     // cache latest frame
     this.latestFrame.set(id, buf);
@@ -136,7 +152,7 @@ export class DollGateway implements OnGatewayConnection, OnGatewayDisconnect {
     this.lastEmitMs.set(id, now);
 
     // Broadcast to viewers
-    this.io.server.of('/viewer').to('all').emit('frame', id, buf);
+    this.io.of('/viewer').to('all').emit('frame', id, buf);
   }
 
   public getSnapshotList() {
