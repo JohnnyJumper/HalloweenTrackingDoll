@@ -39,6 +39,10 @@ export class DollGateway implements OnGatewayConnection, OnGatewayDisconnect {
     integralClamp: [-300, 300],
     deadband: 3,
     derivativeAlpha: 0.2,
+    angleRange: [0, 180],
+    startAngle: 90,
+    maxStep: 8,
+    invertError: false,
   });
   pidTilt = new PID({
     kp: 0.1,
@@ -48,6 +52,10 @@ export class DollGateway implements OnGatewayConnection, OnGatewayDisconnect {
     integralClamp: [-300, 300],
     deadband: 3,
     derivativeAlpha: 0.2,
+    angleRange: [0, 180],
+    startAngle: 90,
+    maxStep: 8,
+    invertError: false,
   });
 
   @WebSocketServer()
@@ -137,12 +145,11 @@ export class DollGateway implements OnGatewayConnection, OnGatewayDisconnect {
     const id = client.data.deviceId;
     this.logger.debug(`Recieved frame from ${id}`);
 
-    const inference = await this.workerPool.enqueue(buf);
+    const inference = await this.workerPool.enqueue(buf).catch((er) => null);
     const control = this.getControls(inference);
     client.emit('control', control);
     this.io.of('/viewer').to('all').emit('control', id, control);
     this.io.of('/viewer').to('all').emit('box', id, inference?.bbox);
-
     // cache latest frame
     this.latestFrame.set(id, buf);
 
