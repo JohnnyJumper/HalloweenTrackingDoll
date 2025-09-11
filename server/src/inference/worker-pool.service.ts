@@ -59,7 +59,7 @@ export class WorkerPoolService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  enqueue(jpeg: Buffer, timeoutMs = 10500): Promise<InferenceResult | null> {
+  enqueue(jpeg: Buffer, timeoutMs = 1500): Promise<InferenceResult | null> {
     const worker = this.workers[this.next++ % this.workers.length];
     const map = this.pendings.get(worker);
     if (!map) {
