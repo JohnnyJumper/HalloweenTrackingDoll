@@ -4,6 +4,7 @@
 
 #include "SocketIOclientMod.hpp"
 #include <ArduinoJson.h>
+#include <ESP32Servo.h>
 #include <SocketIOclient.h>
 #include <WebSocketsClient.h>
 // ===========================
@@ -24,6 +25,9 @@ const uint16_t port = 3000;
 const char *DEVICE_ID = "esp32cam-01";
 const char *TOKEN = "placeholder";
 
+#define PAN_PIN 14
+
+Servo panServo;
 SocketIOclientMod socketIO;
 
 void configure_camera() {
@@ -75,11 +79,6 @@ void configure_camera() {
 #endif
   }
 
-#if defined(CAMERA_MODEL_ESP_EYE)
-  pinMode(13, INPUT_PULLUP);
-  pinMode(14, INPUT_PULLUP);
-#endif
-
   // camera init
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
@@ -118,12 +117,34 @@ void socketIOEvent(socketIOmessageType_t type, uint8_t *payload,
     socketIO.send(sIOtype_CONNECT, "/");
     askedToJoin = true;
     break;
-  case sIOtype_EVENT:
+  case sIOtype_EVENT: {
     Serial.printf("[IO] Received event %.*s\n", (int)length, (char *)payload);
     if (length >= 14 && strstr((char *)payload, "[\"server_ready\"")) {
       dollReady = true;
+      break;
     }
+    DynamicJsonDocument *doc = parseEvent(payload, length);
+    if (doc == nullptr) {
+      Serial.printf("[IO] Failed to parse the even %.*s\n", (int)length,
+                    (char *)payload);
+      break;
+    }
+    JsonArray arr = doc->as<JsonArray>();
+    if (arr.size() > 0) {
+      const char *event = arr[0];
+      if (!strcmp(event, "control")) {
+        JsonVariant data = arr[1];
+        int pan = data["pan"];
+        int tilt = data["tilt"];
+        Serial.printf("Received parsed control event\n pan: %d\n tilt: %.d\n",
+                      pan, tilt);
+        panServo.write(pan);
+        Serial.println("Finished writing pan to panServo");
+      }
+    }
+    delete doc;
     break;
+  }
   case sIOtype_DISCONNECT:
     Serial.printf("[IO] Disconnected %.*s\n", (int)length, (char *)payload);
     askedToJoin = false;
@@ -138,13 +159,42 @@ void socketIOEvent(socketIOmessageType_t type, uint8_t *payload,
   }
 }
 
+DynamicJsonDocument *parseEvent(uint8_t *payload, size_t length) {
+  char *sptr = NULL;
+  int id = strtol((char *)payload, &sptr, 10);
+  Serial.printf("[IOc] get event: %s id: %d\n", payload, id);
+  if (id) {
+    payload = (uint8_t *)sptr;
+  }
+  DynamicJsonDocument *doc = new DynamicJsonDocument(1024);
+  DeserializationError error = deserializeJson(*doc, payload, length);
+  if (error) {
+    Serial.print(F("deserializeJson() failed: "));
+    Serial.println(error.c_str());
+    delete doc;
+    return nullptr;
+  }
+
+  return doc;
+}
+
 bool emitFrameBinaryOnce() {
   if (!dollReady)
     return false;
   camera_fb_t *fb = esp_camera_fb_get();
-  if (!fb)
-    return false;
+  if (!fb) {
+    static uint32_t misses = 0;
+    misses++;
+    Serial.printf("esp_camera_fb_get() returned NULL (%u)\n", misses);
 
+    if (misses >= 5) {
+      Serial.println("Reinitializing camera...");
+      esp_camera_deinit();
+      configure_camera();
+      misses = 0;
+    }
+    return false;
+  }
   Serial.println("Emitting frame...");
   socketIO.sendBIN(fb->buf, fb->len);
   esp_camera_fb_return(fb);
@@ -175,6 +225,14 @@ void setup() {
     delay(1000);
   }
 
+  ESP32PWM::allocateTimer(1);
+  ESP32PWM::allocateTimer(2);
+  ESP32PWM::allocateTimer(3);
+
+  panServo.setPeriodHertz(50);
+  panServo.attach(PAN_PIN);
+  Serial.println("Servos initialized");
+
   configure_camera();
   connectToWifi();
 
@@ -189,7 +247,7 @@ void setup() {
 }
 
 unsigned long lastSend = 0;
-const unsigned long minIntervalMs = 300;
+const unsigned long minIntervalMs = 500;
 
 void loop() {
   socketIO.loop();
